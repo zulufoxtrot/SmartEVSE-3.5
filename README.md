@@ -43,6 +43,30 @@ These fields are required for the new LCD data.
 - /Set/EVSoC: current EV SoC. integer, 0 to 100
 - /Set/SolarPower: current PV power. watts, integer
 
+### Water heater view
+
+![water_heater_lcd.png](pictures/water_heater_lcd.png)
+
+A short press on the middle button switches between the power view and the
+water heater view. It shows:
+
+- current water temperature and setpoint
+- the mode: Auto / Engaged / On / Off
+- the measured power, plus the requested power when the mode is On
+
+The values are read directly from the Xlyric PV router dimmer's topics:
+
+- `Xlyric/dimmer-74E0/sensors/temperature/state` (current temperature)
+- `Xlyric/dimmer-74E0/sensors/maxtemp/state` (setpoint)
+- `Xlyric/dimmer-74E0/sensors/watt/state` (measured power)
+- `Xlyric/dimmer-74E0/sensors/powdimmer/state` (requested power)
+- `Xlyric/dimmer-74E0/status` (availability)
+
+From this view, `<` and `>` change the water heater mode. The mode is shared on
+the retained MQTT topic `water-heater/mode` (payload: `Auto`, `Engaged`, `On` or
+`Off`): the SmartEVSE subscribes to it and publishes its changes there, and Home
+Assistant mirrors its `input_select.water_heater_mode` helper both ways.
+
 
 # What is it?
 

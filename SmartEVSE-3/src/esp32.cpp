@@ -18,6 +18,20 @@ int8_t evSoc = -1;                                                          // E
 int solarPowerW = 0;                                                        // Solar power in Watts (set via MQTT or calculated)
 // homeBatterySoc and the battery threshold gate variables are defined in main.cpp (also used by the CH32)
 
+// Water heater dimmer (Xlyric PV router) MQTT topics
+#define WATER_HEATER_TOPIC "Xlyric/dimmer-74E0"
+// Shared water heater mode, retained by the broker. Home Assistant mirrors its
+// input_select.water_heater_mode here, and the EVSE writes it from the LCD.
+#define WATER_HEATER_MODE_TOPIC "water-heater/mode"
+
+// Water heater snapshot, read straight from the dimmer's MQTT topics
+int16_t waterHeaterTemp10 = -1000;                                          // Current water temperature in 0.1 °C (-1000 = unavailable)
+int8_t waterHeaterSetpoint = -1;                                            // Target temperature in °C (-1 = unavailable)
+int32_t waterHeaterPowerW = -1;                                             // Measured water heater power in Watts (-1 = unavailable)
+int8_t waterHeaterDesiredPower = -1;                                        // Requested dimmer power in % (-1 = unavailable)
+uint8_t waterHeaterMode = 0xFF;                                             // Water heater mode (WATER_HEATER_MODE_*, 0xFF = unknown)
+uint32_t waterHeaterLastUpdate = 0;                                          // millis() of the last dimmer message (0 = never)
+
 #ifdef SMARTEVSE_VERSION //ESP32
 
 #include <ArduinoJson.h>
@@ -617,6 +631,33 @@ void writeMqttCaCert(const String& cert) {
 }
 
 #if MQTT
+// The Xlyric PV router publishes tiny JSON payloads on its sensor topics,
+// e.g. { "temperature" : "32.50" }. Return the first number after the colon.
+static float mqttFirstNumber(const String &payload) {
+    const char *p = strchr(payload.c_str(), ':');
+    if (!p) return 0;
+    p++;
+    while (*p == ' ' || *p == '"') p++;
+    return atof(p);
+}
+
+const char *waterHeaterModeName(uint8_t mode) {
+    switch (mode) {
+        case WATER_HEATER_MODE_AUTO:    return "Auto";
+        case WATER_HEATER_MODE_ENGAGED: return "Engaged";
+        case WATER_HEATER_MODE_ON:      return "On";
+        case WATER_HEATER_MODE_OFF:     return "Off";
+    }
+    return "";
+}
+
+void setWaterHeaterMode(uint8_t mode) {
+    if (mode > WATER_HEATER_MODE_OFF) return;
+    waterHeaterMode = mode;                                                  // show the new mode immediately
+    if (MQTTclient.connected)
+        MQTTclient.publish(WATER_HEATER_MODE_TOPIC, waterHeaterModeName(mode), true, 0);
+}
+
 void mqtt_receive_callback(const String topic, const String payload) {
     if (topic == MQTTprefix + "/Set/Mode") {
         if (payload == "Off") {
@@ -819,6 +860,25 @@ void mqtt_receive_callback(const String topic, const String payload) {
     } else if (topic == MQTTprefix + "/Set/SolarPower") {
         // Set solar power in Watts (can be negative for export, positive for import)
         solarPowerW = payload.toInt();
+    } else if (topic == WATER_HEATER_MODE_TOPIC) {
+        if (payload == "Auto")         waterHeaterMode = WATER_HEATER_MODE_AUTO;
+        else if (payload == "Engaged") waterHeaterMode = WATER_HEATER_MODE_ENGAGED;
+        else if (payload == "On")      waterHeaterMode = WATER_HEATER_MODE_ON;
+        else if (payload == "Off")     waterHeaterMode = WATER_HEATER_MODE_OFF;
+    } else if (topic == WATER_HEATER_TOPIC "/sensors/temperature/state") {
+        waterHeaterTemp10 = (int16_t) (mqttFirstNumber(payload) * 10.0f + 0.5f);
+        waterHeaterLastUpdate = millis();
+    } else if (topic == WATER_HEATER_TOPIC "/sensors/maxtemp/state") {
+        waterHeaterSetpoint = (int8_t) mqttFirstNumber(payload);
+    } else if (topic == WATER_HEATER_TOPIC "/sensors/watt/state") {
+        waterHeaterPowerW = (int32_t) mqttFirstNumber(payload);
+        waterHeaterLastUpdate = millis();
+    } else if (topic == WATER_HEATER_TOPIC "/sensors/powdimmer/state") {
+        waterHeaterDesiredPower = (int8_t) mqttFirstNumber(payload);
+        waterHeaterLastUpdate = millis();
+    } else if (topic == WATER_HEATER_TOPIC "/status") {
+        if (payload == "offline")
+            waterHeaterLastUpdate = 0;                                          // values on screen become stale immediately
 #if MODEM
     } else if (topic == MQTTprefix + "/Set/RequiredEVCCID") {
         strncpy(RequiredEVCCID, payload.c_str(), sizeof(RequiredEVCCID));
@@ -974,6 +1034,14 @@ void printRFID(char *buf) {
 void SetupMQTTClient() {
     // Set up subscriptions
     MQTTclient.subscribe(MQTTprefix + "/Set/#",1);
+    // Water heater dimmer: read its values straight from its own topics
+    MQTTclient.subscribe(WATER_HEATER_TOPIC "/sensors/temperature/state", 1);
+    MQTTclient.subscribe(WATER_HEATER_TOPIC "/sensors/maxtemp/state", 1);
+    MQTTclient.subscribe(WATER_HEATER_TOPIC "/sensors/watt/state", 1);
+    MQTTclient.subscribe(WATER_HEATER_TOPIC "/sensors/powdimmer/state", 1);
+    MQTTclient.subscribe(WATER_HEATER_TOPIC "/status", 1);
+    // Shared water heater mode (retained by the broker)
+    MQTTclient.subscribe(WATER_HEATER_MODE_TOPIC, 1);
     MQTTclient.publish(MQTTprefix+"/connected", "online", true, 0);
 
     //set the parameters for and announce sensors with device class 'current':

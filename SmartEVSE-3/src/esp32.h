@@ -139,6 +139,21 @@ extern bool LocalTimeSet;
 extern uint32_t serialnr;
 extern String PairingPin;
 
+// Water heater values, read from the dimmer's MQTT topics (Xlyric/dimmer-74E0/...)
+#define WATER_HEATER_MODE_UNKNOWN 0xFF
+#define WATER_HEATER_MODE_AUTO    0
+#define WATER_HEATER_MODE_ENGAGED 1
+#define WATER_HEATER_MODE_ON      2
+#define WATER_HEATER_MODE_OFF     3
+extern int16_t waterHeaterTemp10;                                               // Current water temperature in 0.1 °C (-1000 = unavailable)
+extern int8_t waterHeaterSetpoint;                                              // Target temperature in °C (-1 = unavailable)
+extern int32_t waterHeaterPowerW;                                               // Measured water heater power in Watts (-1 = unavailable)
+extern int8_t waterHeaterDesiredPower;                                          // Requested dimmer power in % (-1 = unavailable)
+extern uint8_t waterHeaterMode;                                                 // One of WATER_HEATER_MODE_*
+extern uint32_t waterHeaterLastUpdate;                                          // millis() of the last dimmer message
+extern const char *waterHeaterModeName(uint8_t mode);
+extern void setWaterHeaterMode(uint8_t mode);                                   // publishes on the shared mode topic
+
 extern const char StrEnableC2[5][12];
 //extern Single_Phase_t Switching_To_Single_Phase;
 extern uint8_t Nr_Of_Phases_Charging;

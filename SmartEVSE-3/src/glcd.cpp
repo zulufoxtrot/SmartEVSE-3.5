@@ -101,6 +101,14 @@ extern bool homeBatteryThresholdEnabled;                                      //
 extern int8_t evSoc;                                                          // EV/car battery SoC (0-100%, -1 = unavailable)
 extern int solarPowerW;                                                       // Solar power in Watts (set via MQTT or calculated)
 extern uint8_t State;                                                         // EVSE state (STATE_A .. STATE_F)
+extern int16_t waterHeaterTemp10;                                             // Water heater temperature in 0.1 °C (-1000 = unavailable)
+extern int8_t waterHeaterSetpoint;                                            // Water heater target temperature in °C (-1 = unavailable)
+extern int32_t waterHeaterPowerW;                                             // Measured water heater power in Watts (-1 = unavailable)
+extern int8_t waterHeaterDesiredPower;                                        // Requested water heater power in % (-1 = unavailable)
+extern uint8_t waterHeaterMode;                                               // Water heater mode (WATER_HEATER_MODE_*)
+extern uint32_t waterHeaterLastUpdate;                                        // millis() of the last dimmer message
+
+uint8_t LCDPage = 0;                                                          // Active status view
 
 #if SMARTEVSE_VERSION >=30 && SMARTEVSE_VERSION < 40
 
@@ -666,7 +674,72 @@ void GLCD(void) {
         return;
     }
 
-                                                                                {                                                           // all modes: live power display
+    if (LCDPage == 1) {                                                         // water heater view
+        BacklightTimer = BACKLIGHT;                                             // keep the backlight on while this view is showing
+
+        // Dimmer values are only shown while fresh; the dimmer can be silent for several
+        // minutes when the water temperature is stable (it publishes on change).
+        bool heaterFresh = waterHeaterLastUpdate && (millis() - waterHeaterLastUpdate) <= 900000;
+
+        GLCD_buffer_clr();                                                       // clear all 8 buffer pages
+
+        // Line 1 (rows 0-1): "[drop] On 80%" (mode, plus requested power in On mode)
+        {
+            const char *modeStr = waterHeaterModeName(waterHeaterMode);
+            if (modeStr[0] == '\0') modeStr = "---";
+            if (waterHeaterMode == WATER_HEATER_MODE_ON && heaterFresh && waterHeaterDesiredPower >= 0)
+                sprintf(Str, "%c %s %d%%", (unsigned char) LCD_ICON_DROP, modeStr, waterHeaterDesiredPower);
+            else
+                sprintf(Str, "%c %s", (unsigned char) LCD_ICON_DROP, modeStr);
+        }
+        GLCDy = 0;
+        GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
+
+        // Line 2 (rows 2-3): "[thermo] 49.5°C" current water temperature
+        {
+            if (heaterFresh && waterHeaterTemp10 > -1000) {
+                int temp = waterHeaterTemp10;
+                sprintf(Str, "%c %d.%d%cC", (unsigned char) LCD_ICON_THERMOMETER, temp / 10, abs(temp % 10), (unsigned char) 0xB0);
+            } else {
+                sprintf(Str, "%c ---", (unsigned char) LCD_ICON_THERMOMETER);
+            }
+        }
+        GLCDy = 2;
+        GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
+
+        // Line 3 (rows 4-5): "[target] 55°C" setpoint
+        {
+            if (heaterFresh && waterHeaterSetpoint >= 0)
+                sprintf(Str, "%c %d%cC", (unsigned char) LCD_ICON_TARGET, waterHeaterSetpoint, (unsigned char) 0xB0);
+            else
+                sprintf(Str, "%c ---", (unsigned char) LCD_ICON_TARGET);
+        }
+        GLCDy = 4;
+        GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
+
+        // Line 4 (rows 6-7): "[bolt] 1.8kW" measured power
+        {
+            char hpwr[12];
+            if (heaterFresh && waterHeaterPowerW >= 0) {
+                int powerW = waterHeaterPowerW;
+                if (powerW >= 10000) {
+                    sprintf(hpwr, "%dkW", powerW / 1000);
+                } else if (powerW >= 1000) {
+                    sprintf(hpwr, "%d.%dkW", powerW / 1000, (powerW % 1000) / 100);
+                } else {
+                    sprintf(hpwr, "%dW", powerW);
+                }
+            } else {
+                strcpy(hpwr, "---");
+            }
+            sprintf(Str, "%c %s", (unsigned char) LCD_ICON_BOLT, hpwr);
+        }
+        GLCDy = 6;
+        GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
+
+        // Send all 8 pages to the display in one shot.
+        GLCD_sendbuf(0, 8);
+    } else {                                                                    // all modes: live power display
         BacklightTimer = BACKLIGHT;                                                 // keep the backlight on while this view is showing
 
         // Solar power: use MQTT-set value if available, otherwise derive from Isum in SOLAR mode.
@@ -1097,6 +1170,18 @@ uint8_t getMenuItems (void) {
 
 
 /**
+ * Water heater view: < / > cycle through Auto / Engaged / On / Off
+ */
+static void cycleWaterHeaterMode(int8_t step) {
+    uint8_t mode = waterHeaterMode;
+    if (mode > WATER_HEATER_MODE_OFF)
+        mode = WATER_HEATER_MODE_AUTO;                                          // no mode known yet: start at Auto
+    else
+        mode = (mode + step + 4) % 4;
+    setWaterHeaterMode(mode);
+}
+
+/**
  * Called when one of the SmartEVSE buttons is pressed
  * 
  * @param Buttons: < o >
@@ -1124,7 +1209,15 @@ void GLCDMenu(uint8_t Buttons) {
     } else if ((LCDNav == MENU_ENTER) && (Buttons == 0x7)) {                    // Button 2 released before entering menu?
         LCDNav = 0;
         ButtonRelease = 0;
+        LCDPage = (LCDPage + 1) % 2;                                            // short press: switch between power and water heater views
         GLCD();
+    // water heater view: < and > change the water heater mode
+    } else if ((LCDNav == 0) && (LCDPage == 1) && (Buttons == 0x6) && (ButtonRelease == 0)) {
+        cycleWaterHeaterMode(-1);
+        ButtonRelease = 1;
+    } else if ((LCDNav == 0) && (LCDPage == 1) && (Buttons == 0x3) && (ButtonRelease == 0)) {
+        cycleWaterHeaterMode(+1);
+        ButtonRelease = 1;
     // stop charging if < button is pressed longer then 2 seconds
     } else if ((LCDNav == 0) && (Buttons == 0x6) && (ButtonRelease == 0)) {     // Button 1 pressed ?
         LCDNav = MENU_OFF;                                                      // about to cancel charging

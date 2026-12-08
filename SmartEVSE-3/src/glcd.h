@@ -38,6 +38,10 @@
 #define LCD_ICON_CAR  0x81
 #define LCD_ICON_SUN  0x82
 #define LCD_ICON_HOURGLASS 0x83
+#define LCD_ICON_DROP 0x84
+#define LCD_ICON_THERMOMETER 0x85
+#define LCD_ICON_TARGET 0x86
+#define LCD_ICON_BOLT 0x87
 
 extern void GLCDHelp(void);
 extern void GLCD(void);
