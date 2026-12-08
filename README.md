@@ -47,8 +47,8 @@ These fields are required for the new LCD data.
 
 ![water_heater_lcd.png](pictures/water_heater_lcd.png)
 
-A short press on the middle button switches between the power view and the
-water heater view. It shows:
+The `>` button switches between the power view and the water heater view. It
+shows:
 
 - current water temperature and setpoint
 - the mode: Auto / Engaged / On / Off
@@ -62,10 +62,23 @@ The values are read directly from the Xlyric PV router dimmer's topics:
 - `Xlyric/dimmer-74E0/sensors/powdimmer/state` (requested power)
 - `Xlyric/dimmer-74E0/status` (availability)
 
-From this view, `<` and `>` change the water heater mode. The mode is shared on
-the retained MQTT topic `water-heater/mode` (payload: `Auto`, `Engaged`, `On` or
-`Off`): the SmartEVSE subscribes to it and publishes its changes there, and Home
-Assistant mirrors its `input_select.water_heater_mode` helper both ways.
+From this view, `o` selects the mode line (it is drawn inverted), `>` cycles it
+and `<` leaves the selection. The mode is shared on the retained MQTT topic
+`water-heater/mode` (payload: `Auto`, `Engaged`, `On` or `Off`): the SmartEVSE
+subscribes to it and publishes its changes there, and Home Assistant mirrors its
+`input_select.water_heater_mode` helper both ways.
+
+### Navigating the status views
+
+| button | view | item selected |
+|---|---|---|
+| `>` (right) | next view | next option |
+| `o` (middle) | select the item | leave the item |
+| `<` (left) | previous view | leave the item |
+
+A long press keeps the original actions: `<` 2 s stops charging, `>` 2 s starts
+it, `o` 2 s opens the configuration menu. The "Hold 2 sec" splash screen is
+gone; the menu opens as soon as the 2 s elapse.
 
 
 # What is it?

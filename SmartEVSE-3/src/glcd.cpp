@@ -110,6 +110,34 @@ extern uint32_t waterHeaterLastUpdate;                                        //
 
 uint8_t LCDPage = 0;                                                          // Active status view
 
+#define LCD_PAGE_COUNT 2
+static uint8_t LCDViewState = 0;                                              // 0 = browsing views, 1 = item selected
+static uint8_t LCDItem = 0;                                                   // Selected item in the active view
+
+// Invert one 16px line (two buffer pages) to highlight it.
+static void GLCD_invert_line(unsigned char y) {
+    for (uint16_t i = 0; i < 256; i++)
+        GLCDbuf[y * 128 + i] ^= 0xFF;
+}
+
+// Navigable items of a view, and the line each item is displayed on.
+static uint8_t viewItemCount(uint8_t page) {
+    return (page == 1) ? 1 : 0;                                               // water heater view: mode
+}
+
+static uint8_t viewItemLine(uint8_t page, uint8_t item) {
+    if (page == 1 && item == 0) return 0;                                     // mode on line 1
+    return 0xFF;
+}
+
+// Highlight the selected item by inverting its line.
+static void drawNavHighlight(void) {
+    if (!LCDViewState || !viewItemCount(LCDPage)) return;
+    uint8_t line = viewItemLine(LCDPage, LCDItem);
+    if (line != 0xFF) GLCD_invert_line(line * 2);
+}
+
+
 #if SMARTEVSE_VERSION >=30 && SMARTEVSE_VERSION < 40
 
 void st7565_command(unsigned char data) {
@@ -738,6 +766,7 @@ void GLCD(void) {
         GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
 
         // Send all 8 pages to the display in one shot.
+        drawNavHighlight();
         GLCD_sendbuf(0, 8);
     } else {                                                                    // all modes: live power display
         BacklightTimer = BACKLIGHT;                                                 // keep the backlight on while this view is showing
@@ -862,6 +891,7 @@ void GLCD(void) {
         GLCD_write_buf_str2_page(Str, GLCDy, GLCD_ALIGN_LEFT);
 
         // Send all 8 pages to the display in one shot.
+        drawNavHighlight();
         GLCD_sendbuf(0, 8);
     } // all modes: live power display
 
@@ -1170,7 +1200,8 @@ uint8_t getMenuItems (void) {
 
 
 /**
- * Water heater view: < / > cycle through Auto / Engaged / On / Off
+ * Water heater mode item: the down button cycles Auto / Engaged / On / Off
+ * once the mode line is selected with the menu button.
  */
 static void cycleWaterHeaterMode(int8_t step) {
     uint8_t mode = waterHeaterMode;
@@ -1179,6 +1210,84 @@ static void cycleWaterHeaterMode(int8_t step) {
     else
         mode = (mode + step + 4) % 4;
     setWaterHeaterMode(mode);
+}
+
+// Next option of the selected item.
+static void viewNextOption(uint8_t page, uint8_t item) {
+    if (page == 1 && item == 0) cycleWaterHeaterMode(+1);
+}
+
+// Custom page navigation: down = next, menu = enter, up = exit.
+#define NAV_NONE 0
+#define NAV_SHORT_LEFT 1
+#define NAV_SHORT_MIDDLE 2
+#define NAV_SHORT_RIGHT 3
+#define NAV_LONG_LEFT 4
+#define NAV_LONG_MIDDLE 5
+#define NAV_LONG_RIGHT 6
+
+static bool NavSuppress = false;                                                // swallow the release after a menu/charge action
+static uint32_t NavPressTime[3] = {0, 0, 0};
+static bool NavLongDone[3] = {false, false, false};
+static uint8_t NavLastButtons = 0x07;
+
+static void navShortPress(uint8_t button) {
+    uint8_t itemCount = viewItemCount(LCDPage);
+
+    if (button == 2) {                                                          // down: next view / next option
+        if (LCDViewState == 0) {
+            LCDPage = (LCDPage + 1) % LCD_PAGE_COUNT;
+            LCDItem = 0;
+        } else {
+            viewNextOption(LCDPage, LCDItem);
+        }
+    } else if (button == 1) {                                                   // menu: enter the view / the item
+        if (LCDViewState == 0) {
+            if (itemCount) { LCDViewState = 1; LCDItem = 0; }
+        } else {
+            LCDViewState = 0;                                                   // nothing below an item: leave it
+        }
+    } else {                                                                    // up: exit the item / previous view
+        if (LCDViewState) {
+            LCDViewState = 0;
+        } else {
+            LCDPage = (LCDPage + LCD_PAGE_COUNT - 1) % LCD_PAGE_COUNT;
+            LCDItem = 0;
+        }
+    }
+    GLCD();
+}
+
+// Track short and long presses on the three buttons. Returns one NAV_* action.
+static uint8_t handleNavButtons(uint8_t Buttons) {
+    static const uint8_t mask[3] = {0x01, 0x02, 0x04};                          // <, o, >
+    uint8_t action = NAV_NONE;
+
+    if (NavSuppress) {
+        if (Buttons == 0x07) NavSuppress = false;
+        NavLastButtons = Buttons;
+        return NAV_NONE;
+    }
+
+    for (uint8_t i = 0; i < 3; i++) {
+        bool down = !(Buttons & mask[i]);
+        bool wasDown = !(NavLastButtons & mask[i]);
+
+        if (down && !wasDown) {
+            NavPressTime[i] = millis();
+            NavLongDone[i] = false;
+        }
+        if (down && !NavLongDone[i] && (millis() - NavPressTime[i] >= 2000)) {
+            NavLongDone[i] = true;
+            NavSuppress = true;
+            action = NAV_LONG_LEFT + i;
+        }
+        if (!down && wasDown && !NavLongDone[i]) {
+            action = NAV_SHORT_LEFT + i;
+        }
+    }
+    NavLastButtons = Buttons;
+    return action;
 }
 
 /**
@@ -1200,53 +1309,27 @@ void GLCDMenu(uint8_t Buttons) {
     // Main Menu Navigation
     BacklightTimer = BACKLIGHT;                                                 // delay before LCD backlight turns off.
 
-    if ((LCDNav == 0) && (Buttons == 0x5) && (ButtonRelease == 0)) {            // Button 2 pressed ?
-        LCDNav = MENU_ENTER;                                                    // about to enter menu
-        ButtonTimer = millis();
-    } else if (LCDNav == MENU_ENTER && ((ButtonTimer + 2000) < millis() )) {    // <CONFIG>
-        LCDNav = MenuItems[0];                                                  // Main Menu entered
-        ButtonRelease = 1;
-    } else if ((LCDNav == MENU_ENTER) && (Buttons == 0x7)) {                    // Button 2 released before entering menu?
-        LCDNav = 0;
-        ButtonRelease = 0;
-        LCDPage = (LCDPage + 1) % 2;                                            // short press: switch between power and water heater views
-        GLCD();
-    // water heater view: < and > change the water heater mode
-    } else if ((LCDNav == 0) && (LCDPage == 1) && (Buttons == 0x6) && (ButtonRelease == 0)) {
-        cycleWaterHeaterMode(-1);
-        ButtonRelease = 1;
-    } else if ((LCDNav == 0) && (LCDPage == 1) && (Buttons == 0x3) && (ButtonRelease == 0)) {
-        cycleWaterHeaterMode(+1);
-        ButtonRelease = 1;
-    // stop charging if < button is pressed longer then 2 seconds
-    } else if ((LCDNav == 0) && (Buttons == 0x6) && (ButtonRelease == 0)) {     // Button 1 pressed ?
-        LCDNav = MENU_OFF;                                                      // about to cancel charging
-        ButtonTimer = millis();
-    } else if (LCDNav == MENU_OFF && ((ButtonTimer + 2000) < millis() )) {
-        LCDNav = 0;                                                             // Charging canceled
-        setAccess(OFF);
-        ButtonRelease = 1;
-    } else if ((LCDNav == MENU_OFF) && (Buttons == 0x7)) {                      // Button 1 released before entering menu?
-        //if < button is pressed shorter then 2 seconds we are switching from Smart mode to Solar mode and vice versa
-        if (Mode)
-            setMode(~Mode & 0x3);                                               // Change from Solar to Smart mode and vice versa.
-        LCDNav = 0;
-        ButtonRelease = 0;
-        GLCD();
-    // start charging if > button is pressed longer then 2 seconds
-    } else if ((AccessStatus == OFF) && (LCDNav == 0) && (Buttons == 0x3) && (ButtonRelease == 0)) {     // Button 3 pressed ?
-        LCDNav = MENU_ON;                                                       // about to start charging
-        ButtonTimer = millis();
-    } else if (LCDNav == MENU_ON && ((ButtonTimer + 2000) < millis() )) {
-        LCDNav = 0;                                                             // Charging canceled
-        setAccess(ON);
-        ButtonRelease = 1;
-    } else if ((LCDNav == MENU_ON) && (Buttons == 0x7)) {                      // Button 1 released before entering menu?
-        LCDNav = 0;
-        ButtonRelease = 0;
-        GLCD();
+    // Custom pages: down = next view / next option, menu = enter the view / the
+    // item, up = exit the item. Long presses keep the old actions (left: stop
+    // charging, right: start charging, middle: configuration menu).
+    uint8_t navAction = handleNavButtons(Buttons);
+    if (LCDNav == 0) {
+        if (navAction == NAV_LONG_MIDDLE) {
+            LCDViewState = 0;                                                   // leave the selected item behind
+            LCDNav = MenuItems[0];                                              // Main Menu entered
+            SubMenu = 0;
+            ButtonRelease = 1;
+        } else if (navAction == NAV_LONG_LEFT) {
+            setAccess(OFF);
+        } else if (navAction == NAV_LONG_RIGHT) {
+            if (AccessStatus == OFF) setAccess(ON);
+        } else if (navAction >= NAV_SHORT_LEFT && navAction <= NAV_SHORT_RIGHT) {
+            navShortPress(navAction - NAV_SHORT_LEFT);
+        }
+    }
+
     ////////////////
-    } else if (Buttons == 0x2 && (ButtonRelease < 2)) {                         // Buttons < and > pressed ?
+    if (Buttons == 0x2 && (ButtonRelease < 2)) {                                 // Buttons < and > pressed ?
         if (LCDNav == 0) GLCD_init();                                           // When not in Menu, re-initialize LCD
         ButtonRelease = 1;
     } else if ((LCDNav > 1) && LCDNav != MENU_OFF && LCDNav != MENU_ON && (Buttons == 0x2 || Buttons == 0x3 || Buttons == 0x6)) { // Buttons < or > or both pressed
@@ -1363,6 +1446,7 @@ void GLCDMenu(uint8_t Buttons) {
             if (LCDNav == MENU_EXIT) {                                          // Exit Main Menu
                 LCDNav = 0;
                 SubMenu = 0;
+                NavSuppress = true;                                             // the release that exits the menu must not act on the pages
                 clearErrorFlags(!(NO_ERROR));                                           // Clear All Errors when exiting the Main Menu
                 TestState = 0;                                                  // Clear TestState
                 setChargeDelay(0);                                              // Clear ChargeDelay
@@ -1382,43 +1466,18 @@ void GLCDMenu(uint8_t Buttons) {
     //
     // here we update the LCD
     //
-    String HoldStr = "";
-    switch (LCDNav) {
-        case 1:
-            HoldStr = "for Menu";
-            break;
-        case MENU_OFF:
-            HoldStr = "to Stop";
-            break;
-        case MENU_ON:
-            HoldStr = "to Start";
-            break;
-        default:
-            //so we are anything else then 1, MENU_OFF, MENU_ON
-            if (ButtonRelease == 1) {
-                GLCD_print_menu(4, getMenuItemOption(LCDNav));                  // print Menu
-                if (LCDNav != 0) {
-                    GLCD_print_menu(2, MenuStr[LCDNav].LCD);                            // add navigation arrows on both sides
-                    // Bottom row of the GLCD
-                    GLCD_buffer_clr();
-                    sprintf(Str, "%i%cC", getItemValue(STATUS_TEMP), 0x0C);                              // ° Degree symbol
-                    GLCD_write_buf_str(0, 0, Str, GLCD_ALIGN_LEFT);                     // show the internal temperature
-                    sprintf(Str, "%.19s",(const char *) VERSION);
-                    GLCD_write_buf_str(127, 0, Str, GLCD_ALIGN_RIGHT);// show software version in bottom right corner.
-                    GLCD_sendbuf(7, 1);
-                }
-                ButtonRelease = 2;                                                      // Set value to 2, so that LCD will be updated only once
-            }
-    }
-
-    if (HoldStr != "") {
-            glcd_clrln(0, 0x00);
-            glcd_clrln(1, 0x04);                                                // horizontal line
-            GLCD_print_buf2(2, (const char *) "Hold 2 sec");
-            GLCD_print_buf2(4, HoldStr.c_str());
-            glcd_clrln(6, 0x10);                                                // horizontal line
-            glcd_clrln(7, 0x00);
-            ButtonRelease = 2;                                                  // Set value to 2, so that LCD will be updated only once
+    // Draw the configuration menu item. The custom pages are drawn by GLCD().
+    if ((LCDNav != 0) && (ButtonRelease == 1)) {
+        GLCD_print_menu(4, getMenuItemOption(LCDNav));                          // print Menu
+        GLCD_print_menu(2, MenuStr[LCDNav].LCD);                                // add navigation arrows on both sides
+        // Bottom row of the GLCD
+        GLCD_buffer_clr();
+        sprintf(Str, "%i%cC", getItemValue(STATUS_TEMP), 0x0C);                 // ° Degree symbol
+        GLCD_write_buf_str(0, 0, Str, GLCD_ALIGN_LEFT);                         // show the internal temperature
+        sprintf(Str, "%.19s",(const char *) VERSION);
+        GLCD_write_buf_str(127, 0, Str, GLCD_ALIGN_RIGHT);                      // show software version in bottom right corner.
+        GLCD_sendbuf(7, 1);
+        ButtonRelease = 2;                                                      // Set value to 2, so that LCD will be updated only once
     }
 
     if (LCDNav == MENU_LCDPIN) {                                                // Draw a underline indicator below the digit of the PIN that can be changed

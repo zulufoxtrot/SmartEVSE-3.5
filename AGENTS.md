@@ -104,8 +104,16 @@ to gate v3/v4-only code; `#ifndef SMARTEVSE_VERSION` means CH32. Many headers in
 
 ## Water heater view (LCD page 2)
 - `LCDPage` (in `glcd.cpp`) selects the status view: 0 = power view, 1 = water
-  heater view. A short press of the middle button toggles it; on page 1 `<` and
-  `>` cycle the water heater mode instead of their usual charge actions.
+  heater view. `>` moves to the next view, `<` to the previous one.
+- Custom-page navigation is a two-state machine per view: `LCDViewState` 0 =
+  browsing views, 1 = an item of the view is selected. `>` = next view / next
+  option, `o` = select the item (or leave it), `<` = leave the item or go to the
+  previous view. `viewItemCount()`/`viewItemLine()` describe the items of each
+  view and `drawNavHighlight()` inverts the selected line. Long presses keep the
+  original actions (`<` stop charging, `>` start charging, `o` configuration
+  menu) and are detected by `handleNavButtons()`; `NavSuppress` swallows the
+  release that follows a long press or a menu exit so it cannot act on the page.
+  There is no "Hold 2 sec" splash anymore.
 - The values come straight from the Xlyric PV router dimmer:
   `Xlyric/dimmer-74E0/sensors/{temperature,maxtemp,watt,powdimmer}/state` plus
   the `Xlyric/dimmer-74E0/status` availability topic. Payloads are tiny JSON
